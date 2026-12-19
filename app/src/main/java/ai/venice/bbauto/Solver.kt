@@ -2,7 +2,7 @@ package ai.venice.bbauto
 
 object Solver {
     const val N = 8
-    const val K = 70
+    const val K = 300 // Ditingkatkan untuk pencarian lebih mendalam
 
     class Piece(val w: Int, val h: Int, val cells: List<IntArray>)
     class Step(val pi: Int, val x: Int, val y: Int)
@@ -57,7 +57,7 @@ object Solver {
                 if (y > 0 && n.b[i - N] == 0) adj++
             } else if (x == 0 || x == N - 1 || y == 0 || y == N - 1) edge++
         }
-        return sc - holes * 22.0 - adj * 1.6 + edge * 1.2
+        return sc - holes * 50.0 - adj * 1.6 + edge * 1.2 // Penalti lubang dinaikkan
     }
 
     fun solve(board: IntArray, have: List<Int>, pieces: List<Piece?>): List<Step> {
