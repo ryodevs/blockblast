@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BBAuto</string>
+    <string name="svc_desc">Baca papan Block Blast dan tap otomatis.</string>
+</resources>
