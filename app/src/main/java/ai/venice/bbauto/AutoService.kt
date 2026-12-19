@@ -41,8 +41,7 @@ class AutoService : AccessibilityService() {
     private var bx = 0; private var by = 0; private var cell = 0
     private var scale = 55; private var off = 0
     private val slots = arrayOf(intArrayOf(0, 0), intArrayOf(0, 0), intArrayOf(0, 0))
-    private var ref = 0; private var minimized = false
-
+    private var ref = 0; private var minimized = false; private var isExpanded = true
     @Volatile private var running = false
     @Volatile private var busy = false
 
@@ -104,11 +103,9 @@ class AutoService : AccessibilityService() {
     }
 
     private fun buildMenu() {
-        panelLp = lp(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, dp(12), dp(90))
-        bubbleLp = lp(dp(48), dp(48), dp(12), dp(90))
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#EE0B1220")); setPadding(dp(8), dp(4), dp(8), dp(8)); setMinimumWidth(dp(200)) }
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val title = TextView(this).apply { text = "= BB AUTOPLAY"; setTextColor(Color.parseColor("#3FD0FF")); textSize = 12f; setPadding(0, dp(8), dp(8), dp(8)) }
+        val title = TextView(this).apply { text = "= BB AUTOPLAY"; setTextColor(Color.CYAN); textSize = 12f; setPadding(0, dp(8), dp(8), dp(8)) }
         val minBtn = TextView(this).apply { text = "_"; setTextColor(Color.WHITE); textSize = 22f; setPadding(dp(14), 0, dp(6), 0); setOnClickListener { setMin(true) } }
         head.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)); head.addView(minBtn)
         box.addView(head)
@@ -122,7 +119,7 @@ class AutoService : AccessibilityService() {
         box.addView(row(btn("Skala -") { scale = max(30, scale - 5); save(); say("skala $scale%") }, btn("Skala +") { scale = min(90, scale + 5); save(); say("skala $scale%") }))
         box.addView(row(btn("Ofs -") { off = max(-16, off - 1); save(); say("ofs ${off * 25}%") }, btn("Ofs +") { off = min(16, off + 1); save(); say("ofs ${off * 25}%") }))
         makeDraggable(head, box, panelLp, null); panel = box; wm.addView(box, panelLp)
-        val bb = TextView(this).apply { text = "BB"; gravity = Gravity.CENTER; textSize = 12f; setTextColor(Color.WHITE); background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor("#EE1B6EF0")); setStroke(dp(2), Color.WHITE) }; visibility = View.GONE }
+        val bb = TextView(this).apply { text = "BB"; gravity = Gravity.CENTER; textSize = 12f; setTextColor(Color.WHITE); background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.BLUE); setStroke(dp(2), Color.WHITE) }; visibility = View.GONE }
         makeDraggable(bb, bb, bubbleLp) { if (running) stopAuto() else setMin(false) }
         bubble = bb; wm.addView(bb, bubbleLp)
     }
@@ -130,10 +127,10 @@ class AutoService : AccessibilityService() {
     private fun setMin(m: Boolean) {
         minimized = m
         try { if (m) { bubbleLp.x = panelLp.x; bubbleLp.y = panelLp.y; wm.updateViewLayout(bubble!!, bubbleLp) } else { panelLp.x = bubbleLp.x; panelLp.y = bubbleLp.y; wm.updateViewLayout(panel!!, panelLp) } } catch (e: Exception) {}
-        applyVis()
+        applyVis(false)
     }
 
-    private fun applyVis() { panel?.visibility = if (minimized) View.GONE else View.VISIBLE; bubble?.visibility = if (!minimized) View.GONE else View.VISIBLE }
+    private fun applyVis(hidden: Boolean) { panel?.visibility = if (minimized) View.GONE else if (hidden) View.INVISIBLE else View.VISIBLE; bubble?.visibility = if (!minimized) View.GONE else if (hidden) View.INVISIBLE else View.VISIBLE }
 
     private fun capturePoints(prompts: List<String>, done: (List<IntArray>) -> Unit) {
         val pts = ArrayList<IntArray>(); val v = TextView(this).apply { text = prompts[0]; setBackgroundColor(Color.parseColor("#66000000")); setPadding(dp(16), dp(70), dp(16), 0) }
@@ -192,7 +189,7 @@ class AutoService : AccessibilityService() {
         if (running) { stopAuto(); return }
         if (cell < 20 || slots[0][0] == 0) { say("kalibrasi dulu"); return }
         running = true; refreshUi(); setMin(true)
-        Thread { while (running) { cycle(true, true); Thread.sleep(1500) }; refreshUi() }.start()
+        Thread { while (running) { cycle(true, true); var w = 0; while (running && w < 12) { Thread.sleep(100); w++ } }; refreshUi() }.start()
     }
 
     private fun stopAuto() { running = false; refreshUi(); say("stop") }
@@ -201,10 +198,11 @@ class AutoService : AccessibilityService() {
     private fun cycle(execute: Boolean, auto: Boolean) {
         if (busy) return; busy = true
         try {
+            ui.post { applyVis(true) }; Thread.sleep(250)
             val bmp = shotSync() ?: return; val board = readBoard(bmp)
             val pieces = arrayOfNulls<Solver.Piece>(3); val have = ArrayList<Int>()
             for (i in 0..2) { pieces[i] = readPiece(bmp, slots[i][0], slots[i][1]); if (pieces[i] != null) have.add(i) }
-            bmp.recycle()
+            bmp.recycle(); ui.post { applyVis(false) }
             if (!execute || have.isEmpty()) return
             val steps = Solver.solve(board, have, pieces.toList())
             for (s in steps) {
@@ -216,6 +214,6 @@ class AutoService : AccessibilityService() {
                 Thread.sleep(450)
             }
             Thread.sleep(900)
-        } finally { busy = false }
+        } finally { busy = false; ui.post { applyVis(false) } }
     }
 }
