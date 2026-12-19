@@ -5,7 +5,7 @@ object Solver {
     const val H = 8
     private const val K = 16
 
-    data class Piece(val cells: List<IntArray>, val w: Int, val h: Int, val slot: Int)
+    data class Piece(val cells: List<IntArray>, val w: Int, val h: Int, val slot: Int, val cx: Float = 0f, val cy: Float = 0f)
     data class Move(val piece: Piece, val x: Int, val y: Int)
 
     private fun fits(b: IntArray, p: Piece, x: Int, y: Int): Boolean {

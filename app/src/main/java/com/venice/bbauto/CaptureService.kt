@@ -52,8 +52,8 @@ class CaptureService : Service() {
         proj = p
 
         val dm = resources.displayMetrics
-        val w = dm.widthPixels
-        val h = dm.heightPixels
+        val rm = DisplayMetrics(); (getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(rm); val w = rm.widthPixels
+        val h = rm.heightPixels
 
         val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
         reader = r

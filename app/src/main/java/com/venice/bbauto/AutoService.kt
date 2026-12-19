@@ -2,62 +2,287 @@ package com.venice.bbauto
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import kotlin.math.abs
+
+class HintView(ctx: Context) : View(ctx) {
+    @Volatile var plan: List<Solver.Move> = emptyList()
+    @Volatile var board: RectF? = null
+    @Volatile var tray: RectF? = null
+
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 38f
+        color = Color.WHITE
+        style = Paint.Style.FILL
+        textAlign = Paint.Align.CENTER
+        setShadowLayer(5f, 0f, 0f, Color.BLACK)
+    }
+    private val colors = intArrayOf(Color.GREEN, Color.YELLOW, Color.CYAN)
+
+    override fun onDraw(c: Canvas) {
+        val b = board ?: return
+        stroke.color = Color.argb(170, 255, 255, 255)
+        stroke.strokeWidth = 3f
+        c.drawRect(b, stroke)
+        val t = tray
+        if (t != null) c.drawRect(t, stroke)
+        val cs = b.width() / Solver.W
+        val slotW = (t?.width() ?: 0f) / 3f
+        plan.forEachIndexed { i, m ->
+            stroke.color = colors[i % 3]
+            stroke.strokeWidth = 6f
+            for (cell in m.piece.cells) {
+                val l = b.left + (m.x + cell[0]) * cs
+                val tp = b.top + (m.y + cell[1]) * cs
+                c.drawRect(l + 8, tp + 8, l + cs - 8, tp + cs - 8, stroke)
+            }
+            val f = m.piece.cells[0]
+            c.drawText("${i + 1}", b.left + (m.x + f[0]) * cs + 30, b.top + (m.y + f[1]) * cs + 42, txt)
+            if (t != null) c.drawText("${i + 1}", t.left + m.piece.slot * slotW + slotW / 2f, t.top - 12f, txt)
+        }
+    }
+}
 
 class AutoService : AccessibilityService() {
 
     companion object {
         @Volatile var instance: AutoService? = null
-        @Volatile var running = false
-        var threshold = 0.45f
-        var delayMs = 800L
     }
 
-    private var worker: Thread? = null
+    private val ui = Handler(Looper.getMainLooper())
+    private lateinit var wm: WindowManager
+    @Volatile private var hint: HintView? = null
+    private var panel: View? = null
 
-    override fun onServiceConnected() { instance = this }
+    @Volatile private var running = false
+    @Volatile private var auto = false
+    @Volatile private var thr = 0.45f
+    @Volatile private var lift = 1.0f
+    @Volatile private var rects: Pair<RectF, RectF>? = null
+
+    private var worker: Thread? = null
+    private var lastW = 0
+    private var lastSig = ""
+    private var planSig = ""
+    private var plan: List<Solver.Move>? = null
+    private var stable = 0
+    private var idle = 0
+    private var rescueIdx = 0
+
+    // titik tap (fraksi layar) buat tutup iklan / restart. Sesuaikan kalau meleset.
+    private val rescuePts = arrayOf(
+        floatArrayOf(0.50f, 0.62f),
+        floatArrayOf(0.50f, 0.72f),
+        floatArrayOf(0.92f, 0.06f),
+        floatArrayOf(0.50f, 0.55f)
+    )
+
+    override fun onServiceConnected() {
+        instance = this
+        wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        buildHint()
+        buildPanel()
+    }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
-
     override fun onInterrupt() {}
 
-    override fun onDestroy() { stop(); instance = null; super.onDestroy() }
+    override fun onDestroy() {
+        stopWork()
+        try { hint?.let { wm.removeView(it) } } catch (_: Throwable) {}
+        try { panel?.let { wm.removeView(it) } } catch (_: Throwable) {}
+        instance = null
+        super.onDestroy()
+    }
 
-    fun start() {
+    private fun toast(t: String) { ui.post { Toast.makeText(this, t, Toast.LENGTH_SHORT).show() } }
+
+    private fun chip(t: String): TextView = TextView(this).apply {
+        text = t
+        setTextColor(Color.WHITE)
+        textSize = 13f
+        setPadding(24, 16, 24, 16)
+        setBackgroundColor(Color.argb(210, 15, 15, 40))
+    }
+
+    private fun buildHint() {
+        val hv = HintView(this)
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        )
+        wm.addView(hv, lp)
+        hint = hv
+    }
+
+    private fun buildPanel() {
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START; x = 0; y = 120 }
+
+        val root = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+
+        val handle = chip("BB")
+        var dx = 0f; var dy = 0f; var sx = 0; var sy = 0; var moved = false
+        handle.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> { dx = e.rawX; dy = e.rawY; sx = lp.x; sy = lp.y; moved = false }
+                MotionEvent.ACTION_MOVE -> {
+                    val mx = e.rawX - dx
+                    val my = e.rawY - dy
+                    if (abs(mx) > 12 || abs(my) > 12) moved = true
+                    if (moved) { lp.x = sx + mx.toInt(); lp.y = sy + my.toInt(); wm.updateViewLayout(root, lp) }
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) body.visibility = if (body.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                }
+            }
+            true
+        }
+
+        val startChip = chip("Mulai")
+        startChip.setOnClickListener {
+            if (running) { stopWork(); startChip.text = "Mulai" }
+            else { startWork(); if (running) startChip.text = "Stop" }
+        }
+        val autoChip = chip("Auto:OFF")
+        autoChip.setOnClickListener { auto = !auto; autoChip.text = if (auto) "Auto:ON" else "Auto:OFF" }
+        val detChip = chip("Deteksi")
+        detChip.setOnClickListener { rects = null; toast("Deteksi ulang saat tick berikutnya") }
+        val liftChip = chip("Lift " + "%.2f".format(lift))
+        liftChip.setOnClickListener {
+            lift += 0.25f
+            if (lift > 3f) lift = 0f
+            liftChip.text = "Lift " + "%.2f".format(lift)
+        }
+        val sensChip = chip("Sens " + "%.2f".format(thr))
+        sensChip.setOnClickListener {
+            thr += 0.05f
+            if (thr > 0.71f) thr = 0.30f
+            sensChip.text = "Sens " + "%.2f".format(thr)
+        }
+
+        body.addView(startChip); body.addView(autoChip); body.addView(detChip)
+        body.addView(liftChip); body.addView(sensChip)
+        root.addView(handle); root.addView(body)
+        wm.addView(root, lp)
+        panel = root
+    }
+
+    private fun startWork() {
         if (running) return
+        if (!CaptureService.ready) { toast("Izin tangkap layar belum aktif (buka app BB Auto)"); return }
+        lastSig = ""; planSig = ""; plan = null; stable = 0; idle = 0; rescueIdx = 0
         running = true
         worker = Thread {
             while (running) {
-                var wait = 400L
+                var wait = 500L
                 try { wait = tick() } catch (_: Throwable) {}
-                Thread.sleep(wait)
+                try { Thread.sleep(wait) } catch (_: InterruptedException) {}
             }
+            ui.post { hint?.plan = emptyList(); hint?.invalidate() }
         }.also { it.start() }
     }
 
-    fun stop() { running = false }
+    private fun stopWork() {
+        running = false
+        worker?.interrupt()
+    }
 
     private fun tick(): Long {
         val bmp = CaptureService.frame() ?: return 300
-        val board = Calib.board(this) ?: return 500
-        val tray = Calib.tray(this) ?: return 500
+        var cur = rects
+        if (cur == null || bmp.width != lastW) {
+            val found = Vision.detect(bmp)
+            rects = found
+            cur = found
+            lastW = bmp.width
+            lastSig = ""; planSig = ""
+            ui.post { hint?.board = found?.first; hint?.tray = found?.second; hint?.invalidate() }
+            if (found == null) { toast("Papan tidak terdeteksi. Buka game lalu tekan Deteksi"); return 1500 }
+        }
+        val (board, tray) = cur ?: return 800
 
-        val cells = Vision.readBoard(bmp, board, threshold)
-        if (cells.count { it >= 0 } == 0) return 700
-        val pieces = Vision.readPieces(bmp, tray, threshold)
-        if (pieces.isEmpty()) return 700
+        val cells = Vision.readBoard(bmp, board, thr)
+        val pieces = Vision.readPieces(bmp, tray, thr)
 
-        val plan = Solver.solve(cells, pieces) ?: return 1500
-        val m = plan.first()
-        val cs = board.width() / Solver.W
-        val sx = tray.left + tray.width() * (m.piece.slot + 0.5f) / 3f
-        val sy = tray.centerY()
-        val tx = board.left + (m.x + m.piece.w / 2f) * cs
-        val ty = board.top + (m.y + m.piece.h / 2f) * cs
+        if (pieces.isEmpty()) {
+            idle++
+            lastSig = ""
+            if (auto && idle >= 8 && idle % 4 == 0) rescue(bmp)
+            if (hint?.plan?.isNotEmpty() == true) ui.post { hint?.plan = emptyList(); hint?.invalidate() }
+            return 600
+        }
+        idle = 0
 
-        drag(sx, sy, tx, ty)
-        return delayMs
+        val sig = cells.joinToString("") { if (it >= 0) "1" else "0" } + "|" +
+                pieces.joinToString(";") { p -> p.slot.toString() + ":" + p.cells.joinToString(",") { c -> "" + c[0] + c[1] } }
+        if (sig != lastSig) { lastSig = sig; stable = 0; return 350 }
+        stable++
+        if (stable < 2) return 300
+
+        if (sig != planSig) {
+            planSig = sig
+            val solved = Solver.solve(cells, pieces)
+            plan = solved
+            ui.post { hint?.plan = solved ?: emptyList(); hint?.invalidate() }
+        }
+        val sol = plan
+        if (sol == null || sol.isEmpty()) {
+            if (auto && stable >= 4 && stable % 4 == 0) rescue(bmp)
+            return 600
+        }
+
+        if (auto && (stable - 2) % 4 == 0) {
+            val m = sol.first()
+            val cs = board.width() / Solver.W
+            drag(
+                m.piece.cx, m.piece.cy,
+                board.left + (m.x + m.piece.w / 2f) * cs,
+                board.top + (m.y + m.piece.h / 2f) * cs + lift * cs
+            )
+            return 900
+        }
+        return 500
+    }
+
+    private fun rescue(bmp: Bitmap) {
+        val p = rescuePts[rescueIdx++ % rescuePts.size]
+        tap(p[0] * bmp.width, p[1] * bmp.height)
+    }
+
+    private fun tap(x: Float, y: Float) {
+        val path = Path()
+        path.moveTo(x, y)
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
+            .build()
+        dispatchGesture(g, null, null)
     }
 
     private fun drag(x1: Float, y1: Float, x2: Float, y2: Float) {
@@ -66,7 +291,7 @@ class AutoService : AccessibilityService() {
         path.lineTo((x1 + x2) / 2f, (y1 + y2) / 2f)
         path.lineTo(x2, y2)
         val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 280))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 450))
             .build()
         dispatchGesture(g, null, null)
     }
