@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -20,14 +21,25 @@ import android.view.accessibility.AccessibilityEvent
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 class HintView(ctx: Context) : View(ctx) {
     @Volatile var plan: List<Solver.Move> = emptyList()
     @Volatile var board: RectF? = null
     @Volatile var tray: RectF? = null
+    // posisi jari relatif ke titik target piece, satuan sel
+    @Volatile var offX = 0f
+    @Volatile var offY = 1f
 
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.WHITE
+        strokeWidth = 4f
+    }
     private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = 38f
         color = Color.WHITE
@@ -38,7 +50,9 @@ class HintView(ctx: Context) : View(ctx) {
     private val colors = intArrayOf(Color.GREEN, Color.YELLOW, Color.CYAN)
 
     override fun onDraw(c: Canvas) {
-        val loc = IntArray(2); getLocationOnScreen(loc); c.translate(-loc[0].toFloat(), -loc[1].toFloat())
+        val loc = IntArray(2)
+        getLocationOnScreen(loc)
+        c.translate(-loc[0].toFloat(), -loc[1].toFloat())
         val b = board ?: return
         stroke.color = Color.argb(170, 255, 255, 255)
         stroke.strokeWidth = 3f
@@ -58,6 +72,12 @@ class HintView(ctx: Context) : View(ctx) {
             val f = m.piece.cells[0]
             c.drawText("${i + 1}", b.left + (m.x + f[0]) * cs + 30, b.top + (m.y + f[1]) * cs + 42, txt)
             if (t != null) c.drawText("${i + 1}", t.left + m.piece.slot * slotW + slotW / 2f, t.top - 12f, txt)
+            // lingkaran putih = tempat JARI harus berada (piece melayang di atas jari)
+            val mc = Held.centroidCells(m.piece)
+            val fx = b.left + (m.x + mc[0] + offX) * cs
+            val fy = b.top + (m.y + mc[1] + offY) * cs
+            c.drawCircle(fx, fy, cs * 0.22f, ring)
+            c.drawText("${i + 1}", fx, fy + 13f, txt)
         }
     }
 }
@@ -78,6 +98,11 @@ class AutoService : AccessibilityService() {
     @Volatile private var thr = 0.45f
     @Volatile private var lift = 1.0f
     @Volatile private var rects: Pair<RectF, RectF>? = null
+
+    // offset piece relatif ke jari (satuan sel), diukur otomatis dari layar
+    @Volatile private var learned = false
+    @Volatile private var learnX = 0f
+    @Volatile private var learnY = 0f
 
     private var worker: Thread? = null
     private var lastW = 0
@@ -116,11 +141,14 @@ class AutoService : AccessibilityService() {
 
     private fun toast(t: String) { ui.post { Toast.makeText(this, t, Toast.LENGTH_SHORT).show() } }
 
+    private fun nap(ms: Long) { try { Thread.sleep(ms) } catch (_: InterruptedException) {} }
+
     private fun chip(t: String): TextView = TextView(this).apply {
         text = t
         setTextColor(Color.WHITE)
         textSize = 11f
-        setPadding(14, 10, 14, 10); setSingleLine(true)
+        setPadding(14, 10, 14, 10)
+        setSingleLine(true)
         setBackgroundColor(Color.argb(210, 15, 15, 40))
     }
 
@@ -133,7 +161,9 @@ class AutoService : AccessibilityService() {
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         )
-        if (android.os.Build.VERSION.SDK_INT >= 28) lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        if (Build.VERSION.SDK_INT >= 28) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
         wm.addView(hv, lp)
         hint = hv
     }
@@ -180,6 +210,10 @@ class AutoService : AccessibilityService() {
         liftChip.setOnClickListener {
             lift += 0.25f
             if (lift > 3f) lift = 0f
+            learned = false
+            hint?.offX = 0f
+            hint?.offY = lift
+            hint?.invalidate()
             liftChip.text = "Lift " + "%.2f".format(lift)
         }
         val sensChip = chip("Sens " + "%.2f".format(thr))
@@ -205,7 +239,7 @@ class AutoService : AccessibilityService() {
             while (running) {
                 var wait = 500L
                 try { wait = tick() } catch (_: Throwable) {}
-                try { Thread.sleep(wait) } catch (_: InterruptedException) {}
+                nap(wait)
             }
             ui.post { hint?.plan = emptyList(); hint?.invalidate() }
         }.also { it.start() }
@@ -214,6 +248,10 @@ class AutoService : AccessibilityService() {
     private fun stopWork() {
         running = false
         worker?.interrupt()
+    }
+
+    private fun clearHint() {
+        if (hint?.plan?.isNotEmpty() == true) ui.post { hint?.plan = emptyList(); hint?.invalidate() }
     }
 
     private fun tick(): Long {
@@ -237,14 +275,19 @@ class AutoService : AccessibilityService() {
             idle++
             lastSig = ""
             if (auto && idle >= 8 && idle % 4 == 0) rescue(bmp)
-            if (hint?.plan?.isNotEmpty() == true) ui.post { hint?.plan = emptyList(); hint?.invalidate() }
+            clearHint()
             return 600
         }
         idle = 0
 
         val sig = cells.joinToString("") { if (it >= 0) "1" else "0" } + "|" +
                 pieces.joinToString(";") { p -> p.slot.toString() + ":" + p.cells.joinToString(",") { c -> "" + c[0] + c[1] } }
-        if (sig != lastSig) { lastSig = sig; stable = 0; return 350 }
+        if (sig != lastSig) {
+            lastSig = sig
+            stable = 0
+            clearHint()
+            return 350
+        }
         stable++
         if (stable < 2) return 300
 
@@ -252,7 +295,14 @@ class AutoService : AccessibilityService() {
             planSig = sig
             val solved = Solver.solve(cells, pieces)
             plan = solved
-            ui.post { hint?.plan = solved ?: emptyList(); hint?.invalidate() }
+            val ox = if (learned) -learnX else 0f
+            val oy = if (learned) -learnY else lift
+            ui.post {
+                hint?.plan = solved ?: emptyList()
+                hint?.offX = ox
+                hint?.offY = oy
+                hint?.invalidate()
+            }
         }
         val sol = plan
         if (sol == null || sol.isEmpty()) {
@@ -260,40 +310,86 @@ class AutoService : AccessibilityService() {
             return 600
         }
 
-        if (auto && (stable - 2) % 4 == 0) {
-            val m = sol.first()
-            val cs = board.width() / Solver.W
-            drag(
-                m.piece.cx, m.piece.cy,
-                board.left + (m.x + m.piece.w / 2f) * cs,
-                board.top + (m.y + m.piece.h / 2f) * cs + lift * cs
-            )
-            return 900
+        if (auto) {
+            place(sol.first(), board)
+            lastSig = ""; planSig = ""; stable = 0
+            return 700
         }
         return 500
     }
 
+    /** Tekan piece, ukur posisi piece yang terangkat, hitung titik jari yang pas, drag, tahan, lepas. */
+    private fun place(m: Solver.Move, board: RectF) {
+        nap(250)
+        val ref = CaptureService.frame() ?: return
+        val cs = board.width() / Solver.W
+        val c = Held.centroidCells(m.piece)
+        val tx = board.left + (m.x + c[0]) * cs
+        val ty = board.top + (m.y + c[1]) * cs
+        val sx = m.piece.cx
+        val sy = m.piece.cy
+        val ux = sx
+        val uy = sy - 20f
+
+        val down = Path()
+        down.moveTo(sx, sy)
+        down.lineTo(ux, uy)
+        var stroke = GestureDescription.StrokeDescription(down, 0, 300, true)
+        if (!send(stroke)) return
+        nap(200)
+
+        var ox = if (learned) learnX * cs else 0f
+        var oy = if (learned) learnY * cs else -lift * cs
+        val now = CaptureService.frame()
+        val mc = if (now != null) Held.lifted(ref, now, board, m.piece.cells.size) else null
+        if (mc != null) {
+            val mx = mc[0] - ux
+            val my = mc[1] - uy
+            if (abs(mx) < cs * 4 && abs(my) < cs * 4) {
+                ox = mx
+                oy = my
+                learnX = mx / cs
+                learnY = my / cs
+                learned = true
+                val hx = -learnX
+                val hy = -learnY
+                ui.post { hint?.offX = hx; hint?.offY = hy; hint?.invalidate() }
+            }
+        }
+
+        val fx = tx - ox
+        val fy = ty - oy
+        val mv = Path()
+        mv.moveTo(ux, uy)
+        mv.lineTo((ux + fx) / 2f, (uy + fy) / 2f)
+        mv.lineTo(fx, fy)
+        stroke = stroke.continueStroke(mv, 0, 550, true)
+        if (!send(stroke)) return
+
+        val hold = Path()
+        hold.moveTo(fx, fy)
+        send(stroke.continueStroke(hold, 0, 350, false))
+    }
+
+    private fun send(s: GestureDescription.StrokeDescription): Boolean {
+        val latch = CountDownLatch(1)
+        val ok = AtomicBoolean(false)
+        val cb = object : AccessibilityService.GestureResultCallback() {
+            override fun onCompleted(g: GestureDescription?) { ok.set(true); latch.countDown() }
+            override fun onCancelled(g: GestureDescription?) { latch.countDown() }
+        }
+        val g = GestureDescription.Builder().addStroke(s).build()
+        if (!dispatchGesture(g, cb, ui)) return false
+        try { latch.await(5, TimeUnit.SECONDS) } catch (_: InterruptedException) { return false }
+        return ok.get()
+    }
+
     private fun rescue(bmp: Bitmap) {
         val p = rescuePts[rescueIdx++ % rescuePts.size]
-        tap(p[0] * bmp.width, p[1] * bmp.height)
-    }
-
-    private fun tap(x: Float, y: Float) {
         val path = Path()
-        path.moveTo(x, y)
+        path.moveTo(p[0] * bmp.width, p[1] * bmp.height)
         val g = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
-            .build()
-        dispatchGesture(g, null, null)
-    }
-
-    private fun drag(x1: Float, y1: Float, x2: Float, y2: Float) {
-        val path = Path()
-        path.moveTo(x1, y1)
-        path.lineTo((x1 + x2) / 2f, (y1 + y2) / 2f)
-        path.lineTo(x2, y2)
-        val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 450))
             .build()
         dispatchGesture(g, null, null)
     }
