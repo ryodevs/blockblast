@@ -114,12 +114,9 @@ class AutoService : AccessibilityService() {
 
     private fun dragTo(fromX: Float, fromY: Float, toX: Float, toY: Float) {
         val path = Path()
-        // Tahan di titik asal selama 100ms
         path.moveTo(fromX, fromY)
-        // Geser ke target dalam 500ms
         path.lineTo(toX, toY)
         
-        // Menahan 200ms di titik target untuk memastikan drop
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 100, 700))
             .build()
