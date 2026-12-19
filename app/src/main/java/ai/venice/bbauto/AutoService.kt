@@ -113,6 +113,34 @@ class AutoService : AccessibilityService() {
 
     private fun toastUi(s: String) = ui.post { status?.text = s }
 
+    private fun showDebugCircle(x: Float, y: Float) {
+        val view = View(this).apply {
+            setBackgroundColor(Color.RED)
+            layoutParams = WindowManager.LayoutParams(
+                20, 20, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                PixelFormat.TRANSLUCENT
+            ).apply { gravity = Gravity.TOP or Gravity.START; this.x = x.toInt() - 10; this.y = y.toInt() - 10 }
+        }
+        wm.addView(view, view.layoutParams)
+        ui.postDelayed({ wm.removeView(view) }, 1000)
+    }
+
+    private fun dragTo(fromX: Float, fromY: Float, toX: Float, toY: Float) {
+        showDebugCircle(fromX, fromY)
+        showDebugCircle(toX, toY)
+
+        val path = Path()
+        path.moveTo(fromX, fromY)
+        path.lineTo(toX, toY)
+        path.lineTo(toX + 1f, toY + 1f)
+
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 500))
+            .build()
+        dispatchGesture(gesture, null, null)
+    }
+
     private fun capturePoints(n: Int, done: (List<IntArray>) -> Unit) {
         val pts = ArrayList<IntArray>()
         val v = View(this)
@@ -143,12 +171,9 @@ class AutoService : AccessibilityService() {
     private fun autoCalibrate() {
         val w = resources.displayMetrics.widthPixels
         val h = resources.displayMetrics.heightPixels
-        // Asumsi layar 1080x1920, sesuaikan dengan grid standar Block Blast
         cell = w / 10
         bx = cell
         by = (h * 0.25).toInt()
-        
-        // Asumsi posisi slot di bawah
         for (i in 0..2) {
             slots[i][0] = (w * 0.2 + i * w * 0.3).toInt()
             slots[i][1] = (h * 0.75).toInt()
@@ -205,18 +230,6 @@ class AutoService : AccessibilityService() {
         return Solver.Piece(w, h, norm)
     }
 
-    private fun dragTo(fromX: Float, fromY: Float, toX: Float, toY: Float) {
-        val path = Path()
-        path.moveTo(fromX, fromY)
-        path.lineTo(toX, toY)
-        
-        // Gesture ini melakukan drag dan menahan di akhir untuk memastikan event drop terkirim
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 500))
-            .build()
-        dispatchGesture(gesture, null, null)
-    }
-
     private fun toggle() {
         if (running) { running = false; btnAuto?.text = "AUTO"; toastUi("stop"); return }
         if (cell == 0 || slots[0][0] == 0) { toastUi("kalibrasi dulu"); return }
@@ -255,7 +268,7 @@ class AutoService : AccessibilityService() {
                 slots[s.pi][0].toFloat(), slots[s.pi][1].toFloat(),
                 (bx + s.x * cell + cell / 2).toFloat(), (by + s.y * cell + cell / 2).toFloat()
             )
-            Thread.sleep(1200) // Jeda antar langkah lebih lama
+            Thread.sleep(1200)
         }
     }
 }
