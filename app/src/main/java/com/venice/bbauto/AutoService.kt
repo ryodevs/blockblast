@@ -118,8 +118,8 @@ class AutoService : AccessibilityService() {
     private fun chip(t: String): TextView = TextView(this).apply {
         text = t
         setTextColor(Color.WHITE)
-        textSize = 13f
-        setPadding(24, 16, 24, 16)
+        textSize = 11f
+        setPadding(14, 10, 14, 10); setSingleLine(true)
         setBackgroundColor(Color.argb(210, 15, 15, 40))
     }
 
