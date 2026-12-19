@@ -85,6 +85,7 @@ class AutoService : AccessibilityService() {
         box.addView(btnAuto)
         box.addView(Button(this).apply { text = "Kalibrasi papan"; setOnClickListener { calBoard() } })
         box.addView(Button(this).apply { text = "Kalibrasi blok"; setOnClickListener { calSlots() } })
+        box.addView(Button(this).apply { text = "Auto Kalibrasi"; setOnClickListener { autoCalibrate() } })
         box.addView(Button(this).apply { text = "Satu langkah"; setOnClickListener { if (cell > 0) Thread { playOnce() }.start() } })
 
         wm.addView(box, params(420, WindowManager.LayoutParams.WRAP_CONTENT, 20, 240))
@@ -130,6 +131,23 @@ class AutoService : AccessibilityService() {
     private fun calSlots() = capturePoints(3) { p ->
         for (i in 0..2) { slots[i][0] = p[i][0]; slots[i][1] = p[i][1] }
         save(); toastUi("slot ok")
+    }
+
+    private fun autoCalibrate() {
+        val w = resources.displayMetrics.widthPixels
+        val h = resources.displayMetrics.heightPixels
+        // Asumsi layar 1080x1920, sesuaikan dengan grid standar Block Blast
+        cell = w / 10
+        bx = cell
+        by = (h * 0.25).toInt()
+        
+        // Asumsi posisi slot di bawah
+        for (i in 0..2) {
+            slots[i][0] = (w * 0.2 + i * w * 0.3).toInt()
+            slots[i][1] = (h * 0.75).toInt()
+        }
+        save()
+        toastUi("Auto-cal selesai")
     }
 
     private fun shot(cb: (Bitmap?) -> Unit) {
