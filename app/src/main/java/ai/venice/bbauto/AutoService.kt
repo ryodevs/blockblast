@@ -8,7 +8,6 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Display
@@ -42,7 +41,8 @@ class AutoService : AccessibilityService() {
     private var bx = 0; private var by = 0; private var cell = 0
     private var scale = 55; private var off = 0
     private val slots = arrayOf(intArrayOf(0, 0), intArrayOf(0, 0), intArrayOf(0, 0))
-    private var ref = 0; private var minimized = false; private var isExpanded = true
+    private var ref = 0; private var minimized = false
+
     @Volatile private var running = false
     @Volatile private var busy = false
 
@@ -108,11 +108,11 @@ class AutoService : AccessibilityService() {
         bubbleLp = lp(dp(48), dp(48), dp(12), dp(90))
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#EE0B1220")); setPadding(dp(8), dp(4), dp(8), dp(8)); setMinimumWidth(dp(200)) }
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val title = TextView(this).apply { text = "= BB AUTOPLAY"; setTextColor(Color.CYAN); textSize = 12f; setPadding(0, dp(8), dp(8), dp(8)) }
+        val title = TextView(this).apply { text = "= BB AUTOPLAY"; setTextColor(Color.parseColor("#3FD0FF")); textSize = 12f; setPadding(0, dp(8), dp(8), dp(8)) }
         val minBtn = TextView(this).apply { text = "_"; setTextColor(Color.WHITE); textSize = 22f; setPadding(dp(14), 0, dp(6), 0); setOnClickListener { setMin(true) } }
         head.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)); head.addView(minBtn)
         box.addView(head)
-        status = TextView(this).apply { text = if (cell > 0) "siap" else "kalibrasi"; setTextColor(Color.LTGRAY); textSize = 11f; typeface = Typeface.MONOSPACE }
+        status = TextView(this).apply { text = if (cell > 0) "siap ($cell px)" else "kalibrasi"; setTextColor(Color.LTGRAY); textSize = 11f; typeface = Typeface.MONOSPACE }
         box.addView(status)
         btnAuto = btn("AUTO") { toggle() }
         box.addView(btnAuto)
@@ -122,13 +122,14 @@ class AutoService : AccessibilityService() {
         box.addView(row(btn("Skala -") { scale = max(30, scale - 5); save(); say("skala $scale%") }, btn("Skala +") { scale = min(90, scale + 5); save(); say("skala $scale%") }))
         box.addView(row(btn("Ofs -") { off = max(-16, off - 1); save(); say("ofs ${off * 25}%") }, btn("Ofs +") { off = min(16, off + 1); save(); say("ofs ${off * 25}%") }))
         makeDraggable(head, box, panelLp, null); panel = box; wm.addView(box, panelLp)
-        val bb = TextView(this).apply { text = "BB"; gravity = Gravity.CENTER; textSize = 12f; setTextColor(Color.WHITE); background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.BLUE); setStroke(dp(2), Color.WHITE) }; visibility = View.GONE }
+        val bb = TextView(this).apply { text = "BB"; gravity = Gravity.CENTER; textSize = 12f; setTextColor(Color.WHITE); background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor("#EE1B6EF0")); setStroke(dp(2), Color.WHITE) }; visibility = View.GONE }
         makeDraggable(bb, bb, bubbleLp) { if (running) stopAuto() else setMin(false) }
         bubble = bb; wm.addView(bb, bubbleLp)
     }
 
     private fun setMin(m: Boolean) {
-        minimized = m; try { if (m) { bubbleLp.x = panelLp.x; bubbleLp.y = panelLp.y; wm.updateViewLayout(bubble!!, bubbleLp) } else { panelLp.x = bubbleLp.x; panelLp.y = bubbleLp.y; wm.updateViewLayout(panel!!, panelLp) } } catch (e: Exception) {}
+        minimized = m
+        try { if (m) { bubbleLp.x = panelLp.x; bubbleLp.y = panelLp.y; wm.updateViewLayout(bubble!!, bubbleLp) } else { panelLp.x = bubbleLp.x; panelLp.y = bubbleLp.y; wm.updateViewLayout(panel!!, panelLp) } } catch (e: Exception) {}
         applyVis()
     }
 
@@ -154,9 +155,7 @@ class AutoService : AccessibilityService() {
 
     private fun px(b: Bitmap, x: Int, y: Int): Int = b.getPixel(x.coerceIn(0, b.width - 1), y.coerceIn(0, b.height - 1))
     private fun bright(c: Int) = Color.red(c) + Color.green(c) + Color.blue(c)
-    private fun sat(c: Int): Float { val r = Color.red(c) / 255f; val g = Color.green(c) / 255f; val bl = Color.blue(c) / 255f; val mx = max(r, max(g, bl)); val mn = min(r, min(g, bl)); return if (mx == 0f) 0f else (mx - mn) / mx }
-    private fun isFilled(c: Int): Boolean { val th = max((ref * 1.6f).toInt(), ref + 120); return bright(c) > th && sat(c) > 0.25f }
-
+    private fun isFilled(c: Int): Boolean { val th = max((ref * 1.6f).toInt(), ref + 120); return bright(c) > th }
     private fun readBoard(b: Bitmap): IntArray {
         val br = IntArray(64); val col = IntArray(64)
         for (y in 0..7) for (x in 0..7) { val c = px(b, bx + x * cell, by + y * cell); col[y * 8 + x] = c; br[y * 8 + x] = bright(c) }
