@@ -38,6 +38,7 @@ class HintView(ctx: Context) : View(ctx) {
     private val colors = intArrayOf(Color.GREEN, Color.YELLOW, Color.CYAN)
 
     override fun onDraw(c: Canvas) {
+        val loc = IntArray(2); getLocationOnScreen(loc); c.translate(-loc[0].toFloat(), -loc[1].toFloat())
         val b = board ?: return
         stroke.color = Color.argb(170, 255, 255, 255)
         stroke.strokeWidth = 3f
@@ -132,6 +133,7 @@ class AutoService : AccessibilityService() {
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         )
+        if (android.os.Build.VERSION.SDK_INT >= 28) lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         wm.addView(hv, lp)
         hint = hv
     }
