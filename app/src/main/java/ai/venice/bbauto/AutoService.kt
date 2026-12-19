@@ -66,42 +66,41 @@ class AutoService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.START; this.x = x; this.y = y }
 
+    private var isExpanded = true
+
     private fun buildMenu() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#EE0B1220"))
             setPadding(24, 20, 24, 20)
         }
-        box.addView(TextView(this).apply {
-            text = "BB AUTOPLAY"; setTextColor(Color.parseColor("#3FD0FF")); textSize = 11f
-        })
-        status = TextView(this).apply {
-            text = if (cell > 0) "siap ($cell px)" else "belum kalibrasi"
-            setTextColor(Color.parseColor("#8FA0C0")); textSize = 9f
-        }
-        box.addView(status)
-
+        
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(TextView(this).apply { text = "BB AUTOPLAY"; setTextColor(Color.parseColor("#3FD0FF")); textSize = 11f })
+        status = TextView(this).apply { text = if (cell > 0) "siap" else "kalibrasi"; setTextColor(Color.parseColor("#8FA0C0")); textSize = 9f }
+        content.addView(status)
         btnAuto = Button(this).apply { text = "AUTO"; setOnClickListener { toggle() } }
-        box.addView(btnAuto)
-        box.addView(Button(this).apply { text = "Kalibrasi papan"; setOnClickListener { calBoard() } })
-        box.addView(Button(this).apply { text = "Kalibrasi blok"; setOnClickListener { calSlots() } })
-        box.addView(Button(this).apply { text = "Auto Kalibrasi"; setOnClickListener { autoCalibrate() } })
-        box.addView(Button(this).apply { text = "Satu langkah"; setOnClickListener { if (cell > 0) Thread { playOnce() }.start() } })
+        content.addView(btnAuto)
+        content.addView(Button(this).apply { text = "Kalibrasi"; setOnClickListener { calBoard() } })
+        content.addView(Button(this).apply { text = "AutoCal"; setOnClickListener { autoCalibrate() } })
+        
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val btnClose = Button(this).apply { text = "X"; setOnClickListener { toggleMenu(box, content) } }
+        header.addView(btnClose)
+        box.addView(header)
+        box.addView(content)
 
-        wm.addView(box, params(420, WindowManager.LayoutParams.WRAP_CONTENT, 20, 240))
+        wm.addView(box, params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, 20, 240))
 
-        var dx = 0f; var dy = 0f; var sx = 0f; var sy = 0f
         box.setOnTouchListener { _, e ->
-            when (e.action) {
-                MotionEvent.ACTION_DOWN -> { dx = e.rawX; dy = e.rawY; sx = e.rawX; sy = e.rawY; false }
-                MotionEvent.ACTION_MOVE -> {
-                    val lp = box.layoutParams as WindowManager.LayoutParams
-                    lp.x = (sx + e.rawX - dx).toInt(); lp.y = (sy + e.rawY - dy).toInt()
-                    wm.updateViewLayout(box, lp); true
-                }
-                else -> false
-            }
+            if (e.action == MotionEvent.ACTION_DOWN && !isExpanded) { toggleMenu(box, content); true }
+            else false
         }
+    }
+
+    private fun toggleMenu(box: LinearLayout, content: LinearLayout) {
+        isExpanded = !isExpanded
+        content.visibility = if (isExpanded) View.VISIBLE else View.GONE
     }
 
     private fun toastUi(s: String) = ui.post { status?.text = s }
