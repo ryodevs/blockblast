@@ -32,6 +32,7 @@ class AutoService : AccessibilityService() {
     private var slots = arrayOf(intArrayOf(0, 0), intArrayOf(0, 0), intArrayOf(0, 0))
     private var running = false
     private val ui = Handler(Looper.getMainLooper())
+    private var isExpanded = true
 
     override fun onServiceConnected() {
         alive = true
@@ -65,8 +66,6 @@ class AutoService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.START; this.x = x; this.y = y }
-
-    private var isExpanded = true
 
     private fun buildMenu() {
         val box = LinearLayout(this).apply {
@@ -113,28 +112,12 @@ class AutoService : AccessibilityService() {
 
     private fun toastUi(s: String) = ui.post { status?.text = s }
 
-    private fun showDebugCircle(x: Float, y: Float) {
-        val view = View(this).apply {
-            setBackgroundColor(Color.RED)
-            layoutParams = WindowManager.LayoutParams(
-                20, 20, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-                PixelFormat.TRANSLUCENT
-            ).apply { gravity = Gravity.TOP or Gravity.START; this.x = x.toInt() - 10; this.y = y.toInt() - 10 }
-        }
-        wm.addView(view, view.layoutParams)
-        ui.postDelayed({ wm.removeView(view) }, 1000)
-    }
-
     private fun dragTo(fromX: Float, fromY: Float, toX: Float, toY: Float) {
-        showDebugCircle(fromX, fromY)
-        showDebugCircle(toX, toY)
-
         val path = Path()
         path.moveTo(fromX, fromY)
         path.lineTo(toX, toY)
         path.lineTo(toX + 1f, toY + 1f)
-
+        
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 500))
             .build()
