@@ -218,7 +218,10 @@ class AutoService : AccessibilityService() {
         b.recycle()
         if (have.isEmpty()) { toastUi("blok tak terdeteksi"); return }
 
-        val steps = Solver.solve(board, have, pieces)
+        val steps = Solver.solve(board, have, pieces.toList())
+        if (steps.isEmpty()) { toastUi("buntu"); return }
+        toastUi("${steps.size} langkah")
+
         for (s in steps) {
             tap(slots[s.pi][0].toFloat(), slots[s.pi][1].toFloat())
             Thread.sleep(120)
