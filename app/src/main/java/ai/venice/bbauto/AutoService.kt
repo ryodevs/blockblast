@@ -184,9 +184,10 @@ class AutoService : AccessibilityService() {
         val path = Path()
         path.moveTo(fromX, fromY)
         path.lineTo(toX, toY)
-
+        
+        // Gesture ini melakukan drag dan menahan di akhir untuk memastikan event drop terkirim
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 400))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 500))
             .build()
         dispatchGesture(gesture, null, null)
     }
@@ -229,7 +230,7 @@ class AutoService : AccessibilityService() {
                 slots[s.pi][0].toFloat(), slots[s.pi][1].toFloat(),
                 (bx + s.x * cell + cell / 2).toFloat(), (by + s.y * cell + cell / 2).toFloat()
             )
-            Thread.sleep(1000)
+            Thread.sleep(1200) // Jeda antar langkah lebih lama
         }
     }
 }
