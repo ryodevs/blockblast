@@ -348,7 +348,7 @@ class AutoService : AccessibilityService() {
         return 500
     }
 
-    /** Tekan piece, angkat, ukur posisi piece di layar, hitung gain drag (gerak piece vs jari), koreksi sampai pas, baru lepas. */
+    /** Kalibrasi 2 titik di area bersih (bawah papan) -> offset & gain, drag ke target, verifikasi kalau bisa, baru lepas. */
     private fun place(m: Solver.Move, board: RectF) {
         nap(250)
         val ref = CaptureService.frame() ?: return
@@ -361,6 +361,7 @@ class AutoService : AccessibilityService() {
         val ux = m.piece.cx
         val uy = m.piece.cy - 20f
 
+        // 1) tekan + angkat sedikit
         val down = Path()
         down.moveTo(m.piece.cx, m.piece.cy)
         down.lineTo(ux, uy)
@@ -368,82 +369,103 @@ class AutoService : AccessibilityService() {
         if (!send(stroke)) return
         nap(450)
 
-        // posisi piece setelah terangkat (jari ada di ux,uy)
-        var px = ux + (if (learned) learnX * cs else 0f)
-        var py = uy + (if (learned) learnY * cs else -lift * cs)
-        var measured = false
-        val now0 = CaptureService.frame()
-        if (now0 != null) {
-            val loc = Held.locate(ref, now0, m.piece, cs, px, py)
-            if (loc != null && abs(loc[0] - ux) < cs * 6 && abs(loc[1] - uy) < cs * 6) {
-                px = loc[0]
-                py = loc[1]
-                measured = true
-                learnX = (px - ux) / cs
-                learnY = (py - uy) / cs
-                learned = true
-            }
+        // probe 1: posisi piece setelah terangkat
+        var p1x = ux + (if (learned) learnX * cs else 0f)
+        var p1y = uy + (if (learned) learnY * cs else -lift * cs)
+        var ok1 = false
+        val fr1 = CaptureService.frame()
+        if (fr1 != null) {
+            val l1 = Held.locate(ref, fr1, m.piece, cs, p1x, p1y)
+            if (l1 != null) { p1x = l1[0]; p1y = l1[1]; ok1 = true }
         }
+
+        // probe 2: geser jari ke bawah-samping (masih area bersih), ukur lagi -> gain
+        val dirX = if (tx >= ux) 1f else -1f
+        val f2x = (ux + dirX * cs * 1.5f).coerceIn(2f, sw - 2f)
+        val f2y = (uy + cs * 2f).coerceIn(2f, sh - 2f)
+        val pr = Path()
+        pr.moveTo(ux, uy)
+        pr.lineTo(f2x, f2y)
+        stroke = stroke.continueStroke(pr, 0, 450, true)
+        if (!send(stroke)) return
+        nap(450)
 
         var gx = gainX
         var gy = gainY
-        var fx = ux
-        var fy = uy
-        var iter = 0
-        while (iter < 5) {
-            val dx = tx - px
-            val dy = ty - py
-            if (measured && Math.hypot(dx.toDouble(), dy.toDouble()) < cs * 0.10) break
-            val nx = (fx + dx / gx).coerceIn(2f, sw - 2f)
-            val ny = (fy + dy / gy).coerceIn(2f, sh - 2f)
-            val ddx = nx - fx
-            val ddy = ny - fy
-            val dist = Math.hypot(ddx.toDouble(), ddy.toDouble()).toFloat()
-            val p = Path()
-            p.moveTo(fx, fy)
-            if (iter == 0) p.lineTo((fx + nx) / 2f, (fy + ny) / 2f)
-            p.lineTo(nx, ny)
-            stroke = stroke.continueStroke(p, 0, (250 + dist * 0.5f).toLong().coerceAtMost(800L), true)
-            if (!send(stroke)) return
-            nap(450)
-            val prx = px
-            val pry = py
-            fx = nx
-            fy = ny
-            val now = CaptureService.frame()
-            val loc = if (now != null) Held.locate(ref, now, m.piece, cs, prx + ddx * gx, pry + ddy * gy) else null
-            if (loc == null) {
-                px = prx + ddx * gx
-                py = pry + ddy * gy
-                measured = false
-                break
+        val dfx = f2x - ux
+        val dfy = f2y - uy
+        var p2x = p1x + dfx * gx
+        var p2y = p1y + dfy * gy
+        var ok2 = false
+        val fr2 = CaptureService.frame()
+        if (fr2 != null) {
+            val l2 = Held.locate(ref, fr2, m.piece, cs, p2x, p2y)
+            if (l2 != null) {
+                p2x = l2[0]; p2y = l2[1]; ok2 = true
+                if (ok1) {
+                    if (abs(dfx) > cs * 0.5f) { val g = (p2x - p1x) / dfx; if (g in 0.5f..3f) gx = g }
+                    if (abs(dfy) > cs * 0.5f) { val g = (p2y - p1y) / dfy; if (g in 0.5f..3f) gy = g }
+                }
             }
-            if (abs(ddx) > cs * 0.4f) { val g = (loc[0] - prx) / ddx; if (g in 0.4f..4f) gx = g }
-            if (abs(ddy) > cs * 0.4f) { val g = (loc[1] - pry) / ddy; if (g in 0.4f..4f) gy = g }
-            px = loc[0]
-            py = loc[1]
-            measured = true
-            iter++
         }
 
-        val err = Math.hypot((tx - px).toDouble(), (ty - py).toDouble()).toFloat()
-        if (measured && err > cs * 0.30f) {
-            // belum pas: batalkan (balik ke tray) daripada jatuh di tempat salah
-            val back = Path()
-            back.moveTo(fx, fy)
-            back.lineTo(m.piece.cx, m.piece.cy + 60f)
-            send(stroke.continueStroke(back, 0, 500, false))
-            toast("Piece belum pas (" + err.toInt() + "px), dibatalkan")
-            return
+        // 2) drag ke target memakai model
+        var fx = (f2x + (tx - p2x) / gx).coerceIn(2f, sw - 2f)
+        var fy = (f2y + (ty - p2y) / gy).coerceIn(2f, sh - 2f)
+        val mv = Path()
+        mv.moveTo(f2x, f2y)
+        mv.lineTo(fx, fy)
+        val dist = Math.hypot((fx - f2x).toDouble(), (fy - f2y).toDouble()).toFloat()
+        stroke = stroke.continueStroke(mv, 0, (400 + dist * 0.6f).toLong().coerceAtMost(1500L), true)
+        if (!send(stroke)) return
+        nap(500)
+
+        // 3) verifikasi + koreksi (kalau piece terukur di target)
+        var ver = false
+        var err = -1f
+        for (iter in 0..3) {
+            val fr = CaptureService.frame() ?: break
+            val loc = Held.locate(ref, fr, m.piece, cs, tx, ty) ?: break
+            ver = true
+            val ex = tx - loc[0]
+            val ey = ty - loc[1]
+            err = Math.hypot(ex.toDouble(), ey.toDouble()).toFloat()
+            if (err < cs * 0.10f || iter == 3) break
+            val nx = (fx + ex / gx).coerceIn(2f, sw - 2f)
+            val ny = (fy + ey / gy).coerceIn(2f, sh - 2f)
+            val cp = Path()
+            cp.moveTo(fx, fy)
+            cp.lineTo(nx, ny)
+            stroke = stroke.continueStroke(cp, 0, 250, true)
+            if (!send(stroke)) return
+            fx = nx
+            fy = ny
+            nap(450)
         }
-        gainX = gx
-        gainY = gy
+
+        if (ok1) {
+            learnX = (p1x - ux) / cs
+            learnY = (p1y - uy) / cs
+            learned = true
+        }
+        if (ok1 && ok2) { gainX = gx; gainY = gy }
         if (learned) {
             val md = floatArrayOf(learnX, learnY, gx, gy)
             ui.post { hint?.model = md; hint?.invalidate() }
         }
-        toast("gain " + "%.2f".format(gx) + "/" + "%.2f".format(gy) + "  err " + err.toInt() + "px")
+        val info = "g " + "%.2f".format(gx) + "/" + "%.2f".format(gy) +
+                " p1=" + (if (ok1) "ok" else "X") + " p2=" + (if (ok2) "ok" else "X") +
+                " ver=" + (if (ver) err.toInt().toString() + "px" else "X")
 
+        if (ver && err > cs * 0.30f) {
+            val back = Path()
+            back.moveTo(fx, fy)
+            back.lineTo(m.piece.cx, m.piece.cy + 60f)
+            send(stroke.continueStroke(back, 0, 500, false))
+            toast("Dibatalkan, belum pas. " + info)
+            return
+        }
+        toast(info)
         val hold = Path()
         hold.moveTo(fx, fy)
         send(stroke.continueStroke(hold, 0, 400, false))
