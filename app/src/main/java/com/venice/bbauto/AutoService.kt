@@ -112,6 +112,9 @@ class AutoService : AccessibilityService() {
     private var stable = 0
     private var idle = 0
     private var rescueIdx = 0
+    private var fails = 0
+    private var lastPlaced = ""
+    private var autoChipView: TextView? = null
 
     // titik tap (fraksi layar) buat tutup iklan / restart. Sesuaikan kalau meleset.
     private val rescuePts = arrayOf(
@@ -203,6 +206,7 @@ class AutoService : AccessibilityService() {
             else { startWork(); if (running) startChip.text = "Stop" }
         }
         val autoChip = chip("Auto:OFF")
+        autoChipView = autoChip
         autoChip.setOnClickListener { auto = !auto; autoChip.text = if (auto) "Auto:ON" else "Auto:OFF" }
         val detChip = chip("Deteksi")
         detChip.setOnClickListener { rects = null; toast("Deteksi ulang saat tick berikutnya") }
@@ -233,7 +237,7 @@ class AutoService : AccessibilityService() {
     private fun startWork() {
         if (running) return
         if (!CaptureService.ready) { toast("Izin tangkap layar belum aktif (buka app BB Auto)"); return }
-        lastSig = ""; planSig = ""; plan = null; stable = 0; idle = 0; rescueIdx = 0
+        lastSig = ""; planSig = ""; plan = null; stable = 0; idle = 0; rescueIdx = 0; fails = 0; lastPlaced = ""
         running = true
         worker = Thread {
             while (running) {
@@ -311,6 +315,14 @@ class AutoService : AccessibilityService() {
         }
 
         if (auto) {
+            if (sig == lastPlaced) fails++ else fails = 0
+            lastPlaced = sig
+            if (fails >= 3) {
+                auto = false
+                ui.post { autoChipView?.text = "Auto:OFF" }
+                toast("Auto berhenti: drop gagal 3x. Cek Deteksi / Sens")
+                return 1000
+            }
             place(sol.first(), board)
             lastSig = ""; planSig = ""; stable = 0
             return 700
@@ -318,10 +330,12 @@ class AutoService : AccessibilityService() {
         return 500
     }
 
-    /** Tekan piece, ukur posisi piece yang terangkat, hitung titik jari yang pas, drag, tahan, lepas. */
+    /** Tekan piece, angkat, lalu koreksi jari berdasarkan posisi piece YANG TERLIHAT sampai pas, baru lepas. */
     private fun place(m: Solver.Move, board: RectF) {
         nap(250)
         val ref = CaptureService.frame() ?: return
+        val sw = ref.width.toFloat()
+        val sh = ref.height.toFloat()
         val cs = board.width() / Solver.W
         val c = Held.centroidCells(m.piece)
         val tx = board.left + (m.x + c[0]) * cs
@@ -340,35 +354,64 @@ class AutoService : AccessibilityService() {
 
         var ox = if (learned) learnX * cs else 0f
         var oy = if (learned) learnY * cs else -lift * cs
-        val now = CaptureService.frame()
-        val mc = if (now != null) Held.lifted(ref, now, board, m.piece.cells.size) else null
+        val now0 = CaptureService.frame()
+        val mc = if (now0 != null) Held.lifted(ref, now0, board, m.piece.cells.size) else null
         if (mc != null) {
             val mx = mc[0] - ux
             val my = mc[1] - uy
-            if (abs(mx) < cs * 4 && abs(my) < cs * 4) {
-                ox = mx
-                oy = my
-                learnX = mx / cs
-                learnY = my / cs
-                learned = true
-                val hx = -learnX
-                val hy = -learnY
-                ui.post { hint?.offX = hx; hint?.offY = hy; hint?.invalidate() }
-            }
+            if (abs(mx) < cs * 4 && abs(my) < cs * 4) { ox = mx; oy = my }
         }
 
-        val fx = tx - ox
-        val fy = ty - oy
+        var fx = (tx - ox).coerceIn(2f, sw - 2f)
+        var fy = (ty - oy).coerceIn(2f, sh - 2f)
         val mv = Path()
         mv.moveTo(ux, uy)
         mv.lineTo((ux + fx) / 2f, (uy + fy) / 2f)
         mv.lineTo(fx, fy)
         stroke = stroke.continueStroke(mv, 0, 550, true)
         if (!send(stroke)) return
+        nap(250)
+
+        // koreksi: ukur piece yang terlihat, geser jari sampai pusat piece = target
+        var err = -1f
+        var iter = 0
+        while (iter < 4) {
+            val now = CaptureService.frame() ?: break
+            val loc = Held.locate(ref, now, m.piece, cs, tx, ty) ?: break
+            val ex = tx - loc[0]
+            val ey = ty - loc[1]
+            err = Math.hypot(ex.toDouble(), ey.toDouble()).toFloat()
+            if (err < cs * 0.10f) break
+            val nx = (fx + ex).coerceIn(2f, sw - 2f)
+            val ny = (fy + ey).coerceIn(2f, sh - 2f)
+            val p = Path()
+            p.moveTo(fx, fy)
+            p.lineTo(nx, ny)
+            stroke = stroke.continueStroke(p, 0, 250, true)
+            if (!send(stroke)) return
+            fx = nx
+            fy = ny
+            iter++
+            nap(250)
+        }
+
+        if (err >= 0f) {
+            val lx = (tx - fx) / cs
+            val ly = (ty - fy) / cs
+            if (abs(lx) < 4f && abs(ly) < 4f) {
+                learnX = lx
+                learnY = ly
+                learned = true
+                val hx = -lx
+                val hy = -ly
+                ui.post { hint?.offX = hx; hint?.offY = hy; hint?.invalidate() }
+            }
+        }
 
         val hold = Path()
         hold.moveTo(fx, fy)
         send(stroke.continueStroke(hold, 0, 350, false))
+        if (err > cs * 0.25f) toast("Piece belum pas (" + err.toInt() + "px)")
     }
 
     private fun send(s: GestureDescription.StrokeDescription): Boolean {
