@@ -47,6 +47,7 @@ class AutoService : AccessibilityService() {
     private val slots = arrayOf(intArrayOf(0, 0), intArrayOf(0, 0), intArrayOf(0, 0))
     private var ref = 0
     private var minimized = false
+    private var isExpanded = true
 
     @Volatile private var running = false
     @Volatile private var busy = false
@@ -78,7 +79,6 @@ class AutoService : AccessibilityService() {
         scale = p.getInt("scale", 55); off = p.getInt("off", 0)
         for (i in 0..2) { slots[i][0] = p.getInt("sx$i", 0); slots[i][1] = p.getInt("sy$i", 0) }
     }
-
     private fun save() {
         prefs().edit()
             .putInt("bx", bx).putInt("by", by).putInt("cell", cell)
@@ -149,20 +149,21 @@ class AutoService : AccessibilityService() {
         box.addView(row(btn("Ofs -") { off = max(-16, off - 1); save(); say("ofs ${off * 25}%") }, btn("Ofs +") { off = min(16, off + 1); save(); say("ofs ${off * 25}%") }))
         makeDraggable(head, box, panelLp, null)
         panel = box; wm.addView(box, panelLp)
-        val bb = TextView(this).apply { text = "BB"; gravity = Gravity.CENTER; textSize = 12f; setTextColor(Color.WHITE); background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.BLUE); setStroke(dp(2), Color.WHITE) }; visibility = View.GONE }
-        makeDraggable(bb, bb, bubbleLp) { setMin(false) }
+        val bb = TextView(this).apply { text = "BB"; gravity = Gravity.CENTER; textSize = 12f; setTextColor(Color.WHITE); background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor("#EE1B6EF0")); setStroke(dp(2), Color.WHITE) }; visibility = View.GONE }
+        makeDraggable(bb, bb, bubbleLp) { if (running) stopAuto() else setMin(false) }
         bubble = bb; wm.addView(bb, bubbleLp)
     }
 
     private fun setMin(m: Boolean) {
+        val p = panel ?: return; val b = bubble ?: return
         minimized = m
-        try { if (m) { bubbleLp.x = panelLp.x; bubbleLp.y = panelLp.y; wm.updateViewLayout(bubble!!, bubbleLp) } else { panelLp.x = bubbleLp.x; panelLp.y = bubbleLp.y; wm.updateViewLayout(panel!!, panelLp) } } catch (e: Exception) {}
-        applyVis()
+        try { if (m) { bubbleLp.x = panelLp.x; bubbleLp.y = panelLp.y; wm.updateViewLayout(b, bubbleLp) } else { panelLp.x = bubbleLp.x; panelLp.y = bubbleLp.y; wm.updateViewLayout(p, panelLp) } } catch (e: Exception) {}
+        applyVis(false)
     }
 
-    private fun applyVis() {
-        panel?.visibility = if (minimized) View.GONE else View.VISIBLE
-        bubble?.visibility = if (!minimized) View.GONE else View.VISIBLE
+    private fun applyVis(hidden: Boolean) {
+        panel?.visibility = if (minimized) View.GONE else if (hidden) View.INVISIBLE else View.VISIBLE
+        bubble?.visibility = if (!minimized) View.GONE else if (hidden) View.INVISIBLE else View.VISIBLE
     }
 
     private fun capturePoints(prompts: List<String>, done: (List<IntArray>) -> Unit) {
@@ -183,33 +184,37 @@ class AutoService : AccessibilityService() {
         latch.await(4, TimeUnit.SECONDS); return out
     }
 
-    private fun isFilled(c: Int, ref: Int) = (Color.red(c) + Color.green(c) + Color.blue(c)) > max((ref * 1.6f).toInt(), ref + 120)
+    private fun px(b: Bitmap, x: Int, y: Int): Int = b.getPixel(x.coerceIn(0, b.width - 1), y.coerceIn(0, b.height - 1))
+    private fun bright(c: Int) = Color.red(c) + Color.green(c) + Color.blue(c)
+    private fun sat(c: Int): Float { val r = Color.red(c) / 255f; val g = Color.green(c) / 255f; val bl = Color.blue(c) / 255f; val mx = max(r, max(g, bl)); val mn = min(r, min(g, bl)); return if (mx == 0f) 0f else (mx - mn) / mx }
+    private fun isFilled(c: Int): Boolean { val th = max((ref * 1.6f).toInt(), ref + 120); return bright(c) > th && sat(c) > 0.25f }
+
     private fun readBoard(b: Bitmap): IntArray {
         val br = IntArray(64); val col = IntArray(64)
-        for (y in 0..7) for (x in 0..7) { val c = px(b, bx + x * cell, by + y * cell); col[y * 8 + x] = c; br[y * 8 + x] = (Color.red(c) + Color.green(c) + Color.blue(c)) }
-        ref = br.minOrNull() ?: 0; return IntArray(64) { if (isFilled(col[it], ref)) 1 else 0 }
+        for (y in 0..7) for (x in 0..7) { val c = px(b, bx + x * cell, by + y * cell); col[y * 8 + x] = c; br[y * 8 + x] = bright(c) }
+        ref = br.minOrNull() ?: 0; return IntArray(64) { if (isFilled(col[it])) 1 else 0 }
     }
 
     private fun readPiece(b: Bitmap, cx: Int, cy: Int): Solver.Piece? {
         val half = (cell * 1.5f).toInt(); val step = max(2, cell / 12)
         var x0 = Int.MAX_VALUE; var y0 = Int.MAX_VALUE; var x1 = -1; var y1 = -1
         for (y in (cy - half)..(cy + half) step step) for (x in (cx - half)..(cx + half) step step) {
-            if (isFilled(px(b, x, y), 0)) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y }
+            if (isFilled(px(b, x, y))) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y }
         }
         if (x1 < 0) return null
-        val bw = x1 - x0 + step; val bh = y1 - y0 + step
-        val s0 = cell * scale / 100f
+        val bw = x1 - x0 + step; val bh = y1 - y0 + step; val s0 = cell * scale / 100f
         val w = (bw / s0).roundToInt().coerceIn(1, 5); val h = (bh / s0).roundToInt().coerceIn(1, 5)
         val sw = bw / w.toFloat(); val sh = bh / h.toFloat()
         val raw = ArrayList<IntArray>()
-        for (j in 0 until h) for (i in 0 until w) { if (isFilled(px(b, (x0 + (i + 0.5f) * sw).toInt(), (y0 + (j + 0.5f) * sh).toInt()), 0)) raw.add(intArrayOf(i, j)) }
+        for (j in 0 until h) for (i in 0 until w) { if (isFilled(px(b, (x0 + (i + 0.5f) * sw).toInt(), (y0 + (j + 0.5f) * sh).toInt()))) raw.add(intArrayOf(i, j)) }
+        if (raw.isEmpty()) return null
         val minI = raw.minOf { it[0] }; val minJ = raw.minOf { it[1] }
         val p = Solver.Piece(raw.maxOf { it[0] } - minI + 1, raw.maxOf { it[1] } - minJ + 1, raw.map { intArrayOf(it[0] - minI, it[1] - minJ) })
         p.cx = (x0 + minI * sw + p.w * sw / 2f).toInt(); p.cy = (y0 + minJ * sh + p.h * sh / 2f).toInt(); return p
     }
 
     private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float): Boolean {
-        val path = Path(); path.moveTo(x1, y1); path.lineTo(x2, y2); path.lineTo(x2 + 1f, y2 + 1f)
+        val path = Path(); path.moveTo(x1, y1); path.lineTo(x2, y2)
         val latch = CountDownLatch(1); var ok = false
         val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 100, 700)).build()
         val sent = dispatchGesture(g, object : AccessibilityService.GestureResultCallback() { override fun onCompleted(gd: GestureDescription?) { ok = true; latch.countDown() }; override fun onCancelled(gd: GestureDescription?) { latch.countDown() } }, null)
@@ -223,12 +228,15 @@ class AutoService : AccessibilityService() {
         Thread { while (running) { cycle(true, true); Thread.sleep(1500) }; refreshUi() }.start()
     }
 
+    private fun stopAuto() { running = false; refreshUi(); say("stop") }
+    private fun safeCycle(e: Boolean, a: Boolean) { try { cycle(e, a) } catch (ex: Exception) { say("err ${ex.message}") } }
+
     private fun cycle(execute: Boolean, auto: Boolean) {
         if (busy) return; busy = true
         try {
             ui.post { applyVis(true) }; Thread.sleep(250)
             val bmp = shotSync() ?: return; val board = readBoard(bmp)
-            val pieces = arrayOfNulls<Solver.Piece>(3); have = ArrayList<Int>()
+            val pieces = arrayOfNulls<Solver.Piece>(3); val have = ArrayList<Int>()
             for (i in 0..2) { pieces[i] = readPiece(bmp, slots[i][0], slots[i][1]); if (pieces[i] != null) have.add(i) }
             bmp.recycle(); ui.post { applyVis(false) }
             if (!execute || have.isEmpty()) return
@@ -236,14 +244,12 @@ class AutoService : AccessibilityService() {
             for (s in steps) {
                 if (auto && !running) break
                 val p = pieces[s.pi] ?: continue
-                if (!swipe(p.cx.toFloat(), p.cy.toFloat(), bx + (s.x + (p.w - 1) / 2f) * cell, by + (s.y + (p.h - 1) / 2f) * cell + off * 0.25f * cell)) break
+                val tx = bx + (s.x + (p.w - 1) / 2f) * cell
+                val ty = by + (s.y + (p.h - 1) / 2f) * cell + off * 0.25f * cell
+                if (!swipe(p.cx.toFloat(), p.cy.toFloat(), tx, ty)) say("gagal")
                 Thread.sleep(450)
             }
             Thread.sleep(900)
         } finally { busy = false; ui.post { applyVis(false) } }
     }
 }
-EOF
-git add .
-git commit -m "Full AutoService implementation"
-git push
