@@ -92,9 +92,17 @@ class AutoService : AccessibilityService() {
 
         wm.addView(box, params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, 20, 240))
 
-        box.setOnTouchListener { _, e ->
-            if (e.action == MotionEvent.ACTION_DOWN && !isExpanded) { toggleMenu(box, content); true }
-            else false
+        var dx = 0f; var dy = 0f; var sx = 0f; var sy = 0f
+        box.setOnTouchListener { v, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> { dx = e.rawX; dy = e.rawY; sx = e.rawX; sy = e.rawY; if (!isExpanded) { toggleMenu(box, content); true } else false }
+                MotionEvent.ACTION_MOVE -> {
+                    val lp = box.layoutParams as WindowManager.LayoutParams
+                    lp.x = (lp.x + e.rawX - sx).toInt(); lp.y = (lp.y + e.rawY - sy).toInt()
+                    sx = e.rawX; sy = e.rawY; wm.updateViewLayout(box, lp); true
+                }
+                else -> false
+            }
         }
     }
 
