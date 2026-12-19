@@ -181,14 +181,14 @@ class AutoService : AccessibilityService() {
     }
 
     private fun dragTo(fromX: Float, fromY: Float, toX: Float, toY: Float) {
-        val p = Path().apply {
-            moveTo(fromX, fromY)
-            lineTo(toX, toY)
-        }
-        val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(p, 0, 300))
+        val path = Path()
+        path.moveTo(fromX, fromY)
+        path.lineTo(toX, toY)
+
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 400))
             .build()
-        dispatchGesture(g, null, null)
+        dispatchGesture(gesture, null, null)
     }
 
     private fun toggle() {
@@ -229,7 +229,7 @@ class AutoService : AccessibilityService() {
                 slots[s.pi][0].toFloat(), slots[s.pi][1].toFloat(),
                 (bx + s.x * cell + cell / 2).toFloat(), (by + s.y * cell + cell / 2).toFloat()
             )
-            Thread.sleep(800)
+            Thread.sleep(1000)
         }
     }
 }
