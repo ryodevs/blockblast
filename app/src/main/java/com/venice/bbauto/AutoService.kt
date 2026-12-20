@@ -119,6 +119,7 @@ class AutoService : AccessibilityService() {
     @Volatile private var gainX = 1.5f
     @Volatile private var gainY = 1.5f
     @Volatile private var gainKnown = false
+    private val offCache = HashMap<String, FloatArray>()
 
     private var worker: Thread? = null
     private var lastW = 0
@@ -232,6 +233,7 @@ class AutoService : AccessibilityService() {
             if (lift > 3f) lift = 0f
             learned = false
             gainKnown = false
+            offCache.clear()
             gainX = 1.5f
             gainY = 1.5f
             hint?.model = null
@@ -311,10 +313,10 @@ class AutoService : AccessibilityService() {
             lastSig = sig
             stable = 0
             clearHint()
-            return 350
+            return 200
         }
         stable++
-        if (stable < 2) return 300
+        if (stable < 3) return 200
 
         if (sig != planSig) {
             planSig = sig
@@ -346,17 +348,18 @@ class AutoService : AccessibilityService() {
             }
             val ok = place(sol.first(), board)
             lastSig = ""; planSig = ""; stable = 0
-            return if (ok) 700 else 1200
+            return if (ok) 350 else 900
         }
         return 500
     }
 
     /**
-     * Hitung posisi jari dari px hint, pakai model posisi_piece = f(jari) yang diukur di zona kosong bawah layar.
-     * Tidak ada drop buta: kalau kalibrasi gagal / posisi terverifikasi meleset > 0,25 sel, piece dibatalkan.
+     * Model: posisi_piece = U + off + gain * (jari - U), U = titik angkat. Offset di-cache per bentuk piece,
+     * gain diukur sekali. Setelah drag, posisi piece diverifikasi/dikoreksi sebelum jari dilepas.
      */
     private fun place(m: Solver.Move, board: RectF): Boolean {
-        nap(250)
+        ui.post { hint?.plan = emptyList(); hint?.invalidate() }
+        nap(200)
         val ref = CaptureService.frame() ?: return false
         val sw = ref.width.toFloat()
         val sh = ref.height.toFloat()
@@ -367,13 +370,13 @@ class AutoService : AccessibilityService() {
         val ty = board.top + (m.y + c[1]) * cs
         val ux = m.piece.cx
         val uy = m.piece.cy - 20f
+        val key = "" + m.piece.w + "x" + m.piece.h + ":" + m.piece.cells.size
 
         val down = Path()
         down.moveTo(m.piece.cx, m.piece.cy)
         down.lineTo(ux, uy)
-        var stroke = GestureDescription.StrokeDescription(down, 0, 300, true)
+        var stroke = GestureDescription.StrokeDescription(down, 0, 220, true)
         if (!send(stroke)) return false
-        nap(350)
 
         var fx = ux
         var fy = uy
@@ -396,75 +399,79 @@ class AutoService : AccessibilityService() {
             val back = Path()
             back.moveTo(fx, fy)
             back.lineTo(ux, sh - mg)
-            send(stroke.continueStroke(back, 0, 600, false))
+            send(stroke.continueStroke(back, 0, 500, false))
             toast(msg)
             return false
         }
 
         fun probe(ex: Float, ey: Float): FloatArray? {
-            nap(450)
+            nap(380)
             val fr = CaptureService.frame() ?: return null
             return Held.locate(ref, fr, m.piece, cs, ex, ey, 0.5f)
         }
 
-        // tebakan awal posisi piece saat jari di (ux,uy)
-        val pgx = ux + (if (learned) learnX * cs else 0f)
-        val pgy = uy + (if (learned) learnY * cs else -lift * cs)
-
-        // 1) turun ke zona kosong, ukur posisi piece (offset per piece)
-        val f1y = (uy + 1.5f * cs).coerceAtMost(sh - mg)
-        if (!go(ux, f1y, 450)) return false
-        val p1 = probe(pgx + gx * (fx - ux), pgy + gy * (fy - uy))
-            ?: return abort("Kalibrasi gagal: piece tidak terdeteksi (p1)")
-        var plx = p1[0]
-        var ply = p1[1]
-        var flx = fx
-        var fly = fy
-
-        // 2) gain diukur dengan baseline panjang (sekali saja)
-        if (!gainKnown) {
-            val f2y = (fy + 3f * cs).coerceAtMost(sh - mg)
-            if (f2y - fy > cs) {
-                val by = fy
-                if (!go(fx, f2y, 450)) return false
-                val p2 = probe(plx, ply + gy * (f2y - by)) ?: return abort("Kalibrasi gagal (p2)")
-                val g = (p2[1] - ply) / (f2y - by)
-                if (g in 0.8f..2.5f) gy = g
-                plx = p2[0]; ply = p2[1]; flx = fx; fly = fy
+        var off = offCache[key]
+        if (off == null) {
+            // kalibrasi sekali per bentuk piece, di zona kosong bawah layar
+            nap(300)
+            val pgx = ux + (if (learned) learnX * cs else 0f)
+            val pgy = uy + (if (learned) learnY * cs else -lift * cs)
+            val f1y = (uy + 1.5f * cs).coerceAtMost(sh - mg)
+            if (!go(ux, f1y, 380)) return false
+            val p1 = probe(pgx + gx * (fx - ux), pgy + gy * (fy - uy))
+                ?: return abort("Kalibrasi gagal: piece tidak terdeteksi (p1)")
+            var plx = p1[0]
+            var ply = p1[1]
+            if (!gainKnown) {
+                val f2y = (fy + 3f * cs).coerceAtMost(sh - mg)
+                if (f2y - fy > cs) {
+                    val by = fy
+                    if (!go(fx, f2y, 400)) return false
+                    val p2 = probe(plx, ply + gy * (f2y - by)) ?: return abort("Kalibrasi gagal (p2)")
+                    val g = (p2[1] - ply) / (f2y - by)
+                    if (g in 0.8f..2.5f) gy = g
+                    plx = p2[0]
+                    ply = p2[1]
+                }
+                val dir = if (tx >= fx) 1f else -1f
+                var f3x = (fx + dir * 3.5f * cs).coerceIn(mg, sw - mg)
+                if (abs(f3x - fx) < cs) f3x = (fx - dir * 3.5f * cs).coerceIn(mg, sw - mg)
+                if (abs(f3x - fx) > cs) {
+                    val bx = fx
+                    if (!go(f3x, fy, 400)) return false
+                    val p3 = probe(plx + gx * (f3x - bx), ply) ?: return abort("Kalibrasi gagal (p3)")
+                    val g = (p3[0] - plx) / (f3x - bx)
+                    if (g in 0.8f..2.5f) gx = g
+                    plx = p3[0]
+                    ply = p3[1]
+                }
+                gainX = gx
+                gainY = gy
+                gainKnown = true
             }
-            val dir = if (tx >= fx) 1f else -1f
-            var f3x = (fx + dir * 3.5f * cs).coerceIn(mg, sw - mg)
-            if (abs(f3x - fx) < cs) f3x = (fx - dir * 3.5f * cs).coerceIn(mg, sw - mg)
-            if (abs(f3x - fx) > cs) {
-                val bx = fx
-                if (!go(f3x, fy, 450)) return false
-                val p3 = probe(plx + gx * (f3x - bx), ply) ?: return abort("Kalibrasi gagal (p3)")
-                val g = (p3[0] - plx) / (f3x - bx)
-                if (g in 0.8f..2.5f) gx = g
-                plx = p3[0]; ply = p3[1]; flx = fx; fly = fy
-            }
-            gainX = gx
-            gainY = gy
-            gainKnown = true
+            val ox = (plx - gx * (fx - ux) - ux) / cs
+            val oy = (ply - gy * (fy - uy) - uy) / cs
+            off = floatArrayOf(ox, oy)
+            offCache[key] = off
+            learnX = ox
+            learnY = oy
+            learned = true
+        } else {
+            nap(120)
         }
 
-        // simpan offset (piece relatif ke jari saat jari di titik tekan)
-        learnX = (plx - gx * (flx - ux) - ux) / cs
-        learnY = (ply - gy * (fly - uy) - uy) / cs
-        learned = true
-
-        // 3) hitung titik jari dari px hint, lalu drag
-        val tfx = flx + (tx - plx) / gx
-        val tfy = fly + (ty - ply) / gy
+        val o = off ?: return abort("Offset kosong")
+        val tfx = ux + (tx - ux - o[0] * cs) / gx
+        val tfy = uy + (ty - uy - o[1] * cs) / gy
         if (tfx < 4f || tfx > sw - 4f || tfy < 4f || tfy > sh - 4f) return abort("Target di luar jangkauan jari")
         val dist = hypot(tfx - fx, tfy - fy)
-        if (!go(tfx, tfy, (500 + dist * 0.6f).toLong().coerceAtMost(1800L))) return false
-        nap(550)
+        if (!go(tfx, tfy, (250 + dist * 0.35f).toLong().coerceIn(300L, 1200L))) return false
+        nap(300)
 
-        // 4) verifikasi posisi yang terlihat (kalau terukur) dan koreksi
+        // verifikasi posisi piece yang terlihat, koreksi kalau perlu
         var ver = false
         var err = -1f
-        for (iter in 0..3) {
+        for (iter in 0..2) {
             val fr = CaptureService.frame() ?: break
             val loc = Held.locate(ref, fr, m.piece, cs, tx, ty, 0.45f) ?: break
             val ex = tx - loc[0]
@@ -473,18 +480,26 @@ class AutoService : AccessibilityService() {
             if (e > cs * 1.5f) break
             ver = true
             err = e
-            if (err < cs * 0.10f || iter == 3) break
-            val nx = (fx + ex / gx).coerceIn(4f, sw - 4f)
+            if (err < cs * 0.12f || iter == 2) break
+            val nx = (fx + ex / gx).coerceIn(4f, sh.coerceAtLeast(sw) - 4f).coerceAtMost(sw - 4f)
             val ny = (fy + ey / gy).coerceIn(4f, sh - 4f)
-            if (!go(nx, ny, 250)) return false
-            nap(450)
+            if (!go(nx, ny, 160)) return false
+            nap(260)
         }
 
         if (ver && err > cs * 0.25f) return abort("Dibatalkan: meleset " + err.toInt() + "px")
 
+        if (ver) {
+            // perbarui cache dari posisi akhir yang terverifikasi
+            val no = floatArrayOf((tx - ux - gx * (fx - ux)) / cs, (ty - uy - gy * (fy - uy)) / cs)
+            offCache[key] = no
+            learnX = no[0]
+            learnY = no[1]
+        }
+
         val hold = Path()
         hold.moveTo(fx, fy)
-        send(stroke.continueStroke(hold, 0, 400, false))
+        send(stroke.continueStroke(hold, 0, 250, false))
 
         val md = floatArrayOf(learnX, learnY, gx, gy)
         ui.post { hint?.model = md; hint?.invalidate() }
